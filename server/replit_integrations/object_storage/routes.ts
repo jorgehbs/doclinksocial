@@ -1,6 +1,18 @@
 import type { Express } from "express";
 import { ObjectStorageService, ObjectNotFoundError } from "./objectStorage";
 
+const ALLOWED_CONTENT_TYPES = [
+  "image/jpeg",
+  "image/png", 
+  "image/gif",
+  "image/webp",
+  "video/mp4",
+  "video/webm",
+  "application/pdf",
+];
+
+const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
+
 /**
  * Register object storage routes for file uploads.
  *
@@ -45,15 +57,31 @@ export function registerObjectStorageRoutes(app: Express): void {
         });
       }
 
+      if (!contentType) {
+        return res.status(400).json({
+          error: "Missing required field: contentType",
+        });
+      }
+
+      if (!ALLOWED_CONTENT_TYPES.includes(contentType)) {
+        return res.status(400).json({
+          error: `Invalid file type. Allowed types: ${ALLOWED_CONTENT_TYPES.join(", ")}`,
+        });
+      }
+
+      if (size && size > MAX_FILE_SIZE) {
+        return res.status(400).json({
+          error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1024 / 1024}MB`,
+        });
+      }
+
       const uploadURL = await objectStorageService.getObjectEntityUploadURL();
 
-      // Extract object path from the presigned URL for later reference
       const objectPath = objectStorageService.normalizeObjectEntityPath(uploadURL);
 
       res.json({
         uploadURL,
         objectPath,
-        // Echo back the metadata for client convenience
         metadata: { name, size, contentType },
       });
     } catch (error) {

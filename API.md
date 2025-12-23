@@ -254,6 +254,92 @@ GET /api/posts/:id/comments
 
 ---
 
+### 📁 Upload de Arquivos
+
+O DocLink armazena arquivos diretamente usando Object Storage.
+
+**Tipos permitidos:**
+- Imagens: `image/jpeg`, `image/png`, `image/gif`, `image/webp`
+- Vídeos: `video/mp4`, `video/webm`
+- Documentos: `application/pdf`
+
+**Tamanho máximo:** 50MB
+
+#### Solicitar URL de upload
+```http
+POST /api/uploads/request-url
+Content-Type: application/json
+
+{
+  "name": "exame.pdf",
+  "size": 1024000,
+  "contentType": "application/pdf"
+}
+```
+
+**Resposta:**
+```json
+{
+  "uploadURL": "https://storage.googleapis.com/...",
+  "objectPath": "/objects/uploads/uuid-aqui",
+  "metadata": {
+    "name": "exame.pdf",
+    "size": 1024000,
+    "contentType": "application/pdf"
+  }
+}
+```
+
+#### Fluxo de Upload (2 etapas)
+
+**1. Solicitar URL assinada** (envia metadados JSON, NÃO o arquivo):
+```javascript
+const response = await fetch('/api/uploads/request-url', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    name: file.name,
+    size: file.size,
+    contentType: file.type
+  })
+});
+const { uploadURL, objectPath } = await response.json();
+```
+
+**2. Enviar arquivo para a URL assinada** (upload direto para o storage):
+```javascript
+await fetch(uploadURL, {
+  method: 'PUT',
+  body: file,
+  headers: { 'Content-Type': file.type }
+});
+```
+
+**3. Usar o objectPath no post:**
+```javascript
+await fetch('/api/posts', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    externalUserId: 'medhub-user-001',
+    authorData: { ... },
+    type: 'image',
+    content: 'Resultado do exame',
+    contentPayload: {
+      imageUrl: objectPath  // Usar o path retornado
+    },
+    tags: ['exames']
+  })
+});
+```
+
+#### Acessar arquivo
+```http
+GET /objects/uploads/{uuid}
+```
+
+---
+
 ### 🗳️ Votos em Enquetes
 
 #### Votar em enquete
