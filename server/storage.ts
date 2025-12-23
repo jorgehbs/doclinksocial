@@ -1,6 +1,5 @@
 import { 
-  users, posts, likes, comments, pollVotes,
-  type User, type InsertUser,
+  posts, likes, comments, pollVotes,
   type Post, type InsertPost,
   type Like, type InsertLike,
   type Comment, type InsertComment,
@@ -10,10 +9,6 @@ import { db } from "./db";
 import { eq, desc, sql, and } from "drizzle-orm";
 
 export interface IStorage {
-  // Users
-  getUser(id: number): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
-  
   // Posts
   createPost(post: InsertPost): Promise<Post>;
   getPost(id: number): Promise<Post | undefined>;
@@ -22,36 +17,23 @@ export interface IStorage {
   
   // Likes
   likePost(like: InsertLike): Promise<Like>;
-  unlikePost(userId: number, postId: number): Promise<void>;
-  isPostLikedByUser(userId: number, postId: number): Promise<boolean>;
+  unlikePost(externalUserId: string, postId: number): Promise<void>;
+  isPostLikedByUser(externalUserId: string, postId: number): Promise<boolean>;
   getPostLikesCount(postId: number): Promise<number>;
+  getPostLikes(postId: number): Promise<Like[]>;
   
   // Comments
   addComment(comment: InsertComment): Promise<Comment>;
-  getPostComments(postId: number): Promise<Array<Comment & { user: User }>>;
+  getPostComments(postId: number): Promise<Comment[]>;
   getPostCommentsCount(postId: number): Promise<number>;
   
   // Poll Votes
   votePoll(vote: InsertPollVote): Promise<PollVote>;
-  getUserVoteForPost(userId: number, postId: number): Promise<PollVote | undefined>;
+  getUserVoteForPost(externalUserId: string, postId: number): Promise<PollVote | undefined>;
   getVoteCountsByOption(postId: number): Promise<Record<string, number>>;
 }
 
 export class DatabaseStorage implements IStorage {
-  // Users
-  async getUser(id: number): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.id, id));
-    return user || undefined;
-  }
-
-  async createUser(insertUser: InsertUser): Promise<User> {
-    const [user] = await db
-      .insert(users)
-      .values(insertUser)
-      .returning();
-    return user;
-  }
-
   // Posts
   async createPost(insertPost: InsertPost): Promise<Post> {
     const [post] = await db
@@ -88,17 +70,17 @@ export class DatabaseStorage implements IStorage {
     return like;
   }
 
-  async unlikePost(userId: number, postId: number): Promise<void> {
+  async unlikePost(externalUserId: string, postId: number): Promise<void> {
     await db
       .delete(likes)
-      .where(and(eq(likes.userId, userId), eq(likes.postId, postId)));
+      .where(and(eq(likes.externalUserId, externalUserId), eq(likes.postId, postId)));
   }
 
-  async isPostLikedByUser(userId: number, postId: number): Promise<boolean> {
+  async isPostLikedByUser(externalUserId: string, postId: number): Promise<boolean> {
     const [like] = await db
       .select()
       .from(likes)
-      .where(and(eq(likes.userId, userId), eq(likes.postId, postId)));
+      .where(and(eq(likes.externalUserId, externalUserId), eq(likes.postId, postId)));
     return !!like;
   }
 
@@ -110,6 +92,14 @@ export class DatabaseStorage implements IStorage {
     return result?.count || 0;
   }
 
+  async getPostLikes(postId: number): Promise<Like[]> {
+    return await db
+      .select()
+      .from(likes)
+      .where(eq(likes.postId, postId))
+      .orderBy(desc(likes.createdAt));
+  }
+
   // Comments
   async addComment(insertComment: InsertComment): Promise<Comment> {
     const [comment] = await db
@@ -119,18 +109,12 @@ export class DatabaseStorage implements IStorage {
     return comment;
   }
 
-  async getPostComments(postId: number): Promise<Array<Comment & { user: User }>> {
-    const results = await db
-      .select({
-        comment: comments,
-        user: users,
-      })
+  async getPostComments(postId: number): Promise<Comment[]> {
+    return await db
+      .select()
       .from(comments)
-      .innerJoin(users, eq(comments.userId, users.id))
       .where(eq(comments.postId, postId))
       .orderBy(desc(comments.createdAt));
-    
-    return results.map(r => ({ ...r.comment, user: r.user }));
   }
 
   async getPostCommentsCount(postId: number): Promise<number> {
@@ -150,11 +134,11 @@ export class DatabaseStorage implements IStorage {
     return vote;
   }
 
-  async getUserVoteForPost(userId: number, postId: number): Promise<PollVote | undefined> {
+  async getUserVoteForPost(externalUserId: string, postId: number): Promise<PollVote | undefined> {
     const [vote] = await db
       .select()
       .from(pollVotes)
-      .where(and(eq(pollVotes.userId, userId), eq(pollVotes.postId, postId)));
+      .where(and(eq(pollVotes.externalUserId, externalUserId), eq(pollVotes.postId, postId)));
     return vote || undefined;
   }
 

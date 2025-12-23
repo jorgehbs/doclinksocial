@@ -1,36 +1,32 @@
-import { pgTable, text, serial, integer, timestamp, boolean, jsonb, unique } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, timestamp, jsonb, unique } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
-// Users table - medical professionals
-export const users = pgTable("users", {
-  id: serial("id").primaryKey(),
-  name: text("name").notNull(),
-  specialty: text("specialty").notNull(),
-  crm: text("crm"),
-  avatar: text("avatar"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
+// Schema for author data coming from MedHub
+export const authorDataSchema = z.object({
+  externalId: z.string(), // ID do médico no MedHub
+  name: z.string(),
+  specialty: z.string(),
+  crm: z.string().optional(),
+  avatar: z.string().optional(),
 });
 
-export const insertUserSchema = createInsertSchema(users).omit({
-  id: true,
-  createdAt: true,
-});
-export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = typeof users.$inferSelect;
+export type AuthorData = z.infer<typeof authorDataSchema>;
 
 // Posts table - flexible content with JSONB
 export const posts = pgTable("posts", {
   id: serial("id").primaryKey(),
-  userId: integer("user_id").notNull().references(() => users.id),
+  externalUserId: text("external_user_id").notNull(), // ID do médico no MedHub
+  authorData: jsonb("author_data").notNull().$type<AuthorData>(), // Dados do médico (snapshot)
   type: text("type", { enum: ["text", "image", "poll", "article"] }).notNull(),
-  content: text("content").notNull(), // Main text content
-  contentPayload: jsonb("content_payload"), // Flexible JSON for type-specific data (poll options, image URL, etc.)
+  content: text("content").notNull(),
+  contentPayload: jsonb("content_payload"), // Flexible JSON for type-specific data
   tags: text("tags").array(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
 export const insertPostSchema = createInsertSchema(posts, {
+  authorData: authorDataSchema,
   contentPayload: z.any().optional(),
   tags: z.array(z.string()).optional(),
 }).omit({
@@ -43,14 +39,17 @@ export type Post = typeof posts.$inferSelect;
 // Likes table
 export const likes = pgTable("likes", {
   id: serial("id").primaryKey(),
-  userId: integer("user_id").notNull().references(() => users.id),
+  externalUserId: text("external_user_id").notNull(), // ID do médico no MedHub
+  authorData: jsonb("author_data").notNull().$type<AuthorData>(), // Dados do médico
   postId: integer("post_id").notNull().references(() => posts.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => ({
-  uniqueUserPost: unique().on(table.userId, table.postId),
+  uniqueUserPost: unique().on(table.externalUserId, table.postId),
 }));
 
-export const insertLikeSchema = createInsertSchema(likes).omit({
+export const insertLikeSchema = createInsertSchema(likes, {
+  authorData: authorDataSchema,
+}).omit({
   id: true,
   createdAt: true,
 });
@@ -60,13 +59,16 @@ export type Like = typeof likes.$inferSelect;
 // Comments table
 export const comments = pgTable("comments", {
   id: serial("id").primaryKey(),
-  userId: integer("user_id").notNull().references(() => users.id),
+  externalUserId: text("external_user_id").notNull(), // ID do médico no MedHub
+  authorData: jsonb("author_data").notNull().$type<AuthorData>(), // Dados do médico
   postId: integer("post_id").notNull().references(() => posts.id, { onDelete: "cascade" }),
   content: text("content").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-export const insertCommentSchema = createInsertSchema(comments).omit({
+export const insertCommentSchema = createInsertSchema(comments, {
+  authorData: authorDataSchema,
+}).omit({
   id: true,
   createdAt: true,
 });
@@ -76,15 +78,18 @@ export type Comment = typeof comments.$inferSelect;
 // Poll Votes table
 export const pollVotes = pgTable("poll_votes", {
   id: serial("id").primaryKey(),
-  userId: integer("user_id").notNull().references(() => users.id),
+  externalUserId: text("external_user_id").notNull(), // ID do médico no MedHub
+  authorData: jsonb("author_data").notNull().$type<AuthorData>(), // Dados do médico
   postId: integer("post_id").notNull().references(() => posts.id, { onDelete: "cascade" }),
-  optionId: text("option_id").notNull(), // ID of the poll option selected
+  optionId: text("option_id").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => ({
-  uniqueUserPostVote: unique().on(table.userId, table.postId),
+  uniqueUserPostVote: unique().on(table.externalUserId, table.postId),
 }));
 
-export const insertPollVoteSchema = createInsertSchema(pollVotes).omit({
+export const insertPollVoteSchema = createInsertSchema(pollVotes, {
+  authorData: authorDataSchema,
+}).omit({
   id: true,
   createdAt: true,
 });

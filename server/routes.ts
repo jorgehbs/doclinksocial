@@ -2,50 +2,18 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { 
-  insertUserSchema, 
   insertPostSchema,
-  insertLikeSchema,
   insertCommentSchema,
-  insertPollVoteSchema,
-  type Post,
-  type User
+  authorDataSchema,
+  type AuthorData
 } from "@shared/schema";
 import { fromError } from "zod-validation-error";
+import { z } from "zod";
 
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  
-  // ===== USER ENDPOINTS =====
-  
-  // Create a new user
-  app.post("/api/users", async (req, res) => {
-    try {
-      const userData = insertUserSchema.parse(req.body);
-      const user = await storage.createUser(userData);
-      res.json(user);
-    } catch (error: any) {
-      if (error.name === "ZodError") {
-        return res.status(400).json({ error: fromError(error).toString() });
-      }
-      res.status(500).json({ error: "Failed to create user" });
-    }
-  });
-
-  // Get user by ID
-  app.get("/api/users/:id", async (req, res) => {
-    try {
-      const userId = parseInt(req.params.id);
-      const user = await storage.getUser(userId);
-      if (!user) {
-        return res.status(404).json({ error: "User not found" });
-      }
-      res.json(user);
-    } catch (error) {
-      res.status(500).json({ error: "Failed to get user" });
-    }
-  });
 
   // ===== POST ENDPOINTS =====
   
@@ -53,12 +21,21 @@ export async function registerRoutes(
   app.post("/api/posts", async (req, res) => {
     try {
       const postData = insertPostSchema.parse(req.body);
+      
+      // Ensure externalUserId matches authorData.externalId
+      if (postData.externalUserId !== postData.authorData.externalId) {
+        return res.status(400).json({ 
+          error: "externalUserId must match authorData.externalId" 
+        });
+      }
+      
       const post = await storage.createPost(postData);
       res.json(post);
     } catch (error: any) {
       if (error.name === "ZodError") {
         return res.status(400).json({ error: fromError(error).toString() });
       }
+      console.error("Create post error:", error);
       res.status(500).json({ error: "Failed to create post" });
     }
   });
@@ -68,35 +45,39 @@ export async function registerRoutes(
     try {
       const limit = req.query.limit ? parseInt(req.query.limit as string) : 20;
       const offset = req.query.offset ? parseInt(req.query.offset as string) : 0;
-      const userId = req.query.userId ? parseInt(req.query.userId as string) : undefined;
+      const externalUserId = req.query.externalUserId as string | undefined;
       
       const feedPosts = await storage.getFeed(limit, offset);
       
-      // Enrich posts with like/comment counts and user data
+      // Enrich posts with like/comment counts
       const enrichedPosts = await Promise.all(
         feedPosts.map(async (post) => {
-          const [user, likesCount, commentsCount, isLiked, comments] = await Promise.all([
-            storage.getUser(post.userId),
+          const [likesCount, commentsCount, isLiked, postComments] = await Promise.all([
             storage.getPostLikesCount(post.id),
             storage.getPostCommentsCount(post.id),
-            userId ? storage.isPostLikedByUser(userId, post.id) : false,
+            externalUserId ? storage.isPostLikedByUser(externalUserId, post.id) : false,
             storage.getPostComments(post.id),
           ]);
           
           // For polls, get vote counts
           let voteCountsByOption = {};
+          let userVote = undefined;
           if (post.type === 'poll') {
             voteCountsByOption = await storage.getVoteCountsByOption(post.id);
+            if (externalUserId) {
+              const vote = await storage.getUserVoteForPost(externalUserId, post.id);
+              userVote = vote?.optionId;
+            }
           }
           
           return {
             ...post,
-            user,
             likes: likesCount,
             commentsCount,
             isLiked,
-            comments,
+            comments: postComments,
             voteCountsByOption: Object.keys(voteCountsByOption).length > 0 ? voteCountsByOption : undefined,
+            userVote,
           };
         })
       );
@@ -112,7 +93,7 @@ export async function registerRoutes(
   app.get("/api/posts/:id", async (req, res) => {
     try {
       const postId = parseInt(req.params.id);
-      const userId = req.query.userId ? parseInt(req.query.userId as string) : undefined;
+      const externalUserId = req.query.externalUserId as string | undefined;
       
       const post = await storage.getPost(postId);
       if (!post) {
@@ -120,29 +101,34 @@ export async function registerRoutes(
       }
       
       // Enrich with metadata
-      const [user, likesCount, commentsCount, isLiked, comments] = await Promise.all([
-        storage.getUser(post.userId),
+      const [likesCount, commentsCount, isLiked, postComments] = await Promise.all([
         storage.getPostLikesCount(post.id),
         storage.getPostCommentsCount(post.id),
-        userId ? storage.isPostLikedByUser(userId, post.id) : false,
+        externalUserId ? storage.isPostLikedByUser(externalUserId, post.id) : false,
         storage.getPostComments(post.id),
       ]);
       
       let voteCountsByOption = {};
+      let userVote = undefined;
       if (post.type === 'poll') {
         voteCountsByOption = await storage.getVoteCountsByOption(post.id);
+        if (externalUserId) {
+          const vote = await storage.getUserVoteForPost(externalUserId, post.id);
+          userVote = vote?.optionId;
+        }
       }
       
       res.json({
         ...post,
-        user,
         likes: likesCount,
         commentsCount,
         isLiked,
-        comments,
+        comments: postComments,
         voteCountsByOption: Object.keys(voteCountsByOption).length > 0 ? voteCountsByOption : undefined,
+        userVote,
       });
     } catch (error) {
+      console.error("Get post error:", error);
       res.status(500).json({ error: "Failed to get post" });
     }
   });
@@ -164,20 +150,27 @@ export async function registerRoutes(
   app.post("/api/posts/:id/like", async (req, res) => {
     try {
       const postId = parseInt(req.params.id);
-      const { userId } = req.body;
+      const { authorData } = req.body;
       
-      if (!userId) {
-        return res.status(400).json({ error: "userId is required" });
-      }
+      // Validate authorData
+      const validatedAuthor = authorDataSchema.parse(authorData);
       
-      const like = await storage.likePost({ userId, postId });
+      const like = await storage.likePost({ 
+        externalUserId: validatedAuthor.externalId,
+        authorData: validatedAuthor,
+        postId 
+      });
       const likesCount = await storage.getPostLikesCount(postId);
       res.json({ like, likesCount });
     } catch (error: any) {
+      if (error.name === "ZodError") {
+        return res.status(400).json({ error: fromError(error).toString() });
+      }
       // Handle duplicate like (unique constraint violation)
       if (error.code === '23505') {
         return res.status(409).json({ error: "Already liked" });
       }
+      console.error("Like error:", error);
       res.status(500).json({ error: "Failed to like post" });
     }
   });
@@ -186,13 +179,13 @@ export async function registerRoutes(
   app.delete("/api/posts/:id/like", async (req, res) => {
     try {
       const postId = parseInt(req.params.id);
-      const userId = req.query.userId ? parseInt(req.query.userId as string) : undefined;
+      const externalUserId = req.query.externalUserId as string | undefined;
       
-      if (!userId) {
-        return res.status(400).json({ error: "userId is required" });
+      if (!externalUserId) {
+        return res.status(400).json({ error: "externalUserId is required" });
       }
       
-      await storage.unlikePost(userId, postId);
+      await storage.unlikePost(externalUserId, postId);
       const likesCount = await storage.getPostLikesCount(postId);
       res.json({ success: true, likesCount });
     } catch (error) {
@@ -206,16 +199,30 @@ export async function registerRoutes(
   app.post("/api/posts/:id/comments", async (req, res) => {
     try {
       const postId = parseInt(req.params.id);
-      const commentData = insertCommentSchema.parse({ ...req.body, postId });
+      const { authorData, content } = req.body;
+      
+      // Validate authorData
+      const validatedAuthor = authorDataSchema.parse(authorData);
+      
+      // Validate content
+      if (!content || typeof content !== 'string' || content.trim().length === 0) {
+        return res.status(400).json({ error: "content is required and must be a non-empty string" });
+      }
+      
+      const commentData = {
+        externalUserId: validatedAuthor.externalId,
+        authorData: validatedAuthor,
+        postId,
+        content: content.trim(),
+      };
       
       const comment = await storage.addComment(commentData);
-      const user = await storage.getUser(comment.userId);
-      
-      res.json({ ...comment, user });
+      res.json(comment);
     } catch (error: any) {
       if (error.name === "ZodError") {
         return res.status(400).json({ error: fromError(error).toString() });
       }
+      console.error("Comment error:", error);
       res.status(500).json({ error: "Failed to add comment" });
     }
   });
@@ -224,8 +231,8 @@ export async function registerRoutes(
   app.get("/api/posts/:id/comments", async (req, res) => {
     try {
       const postId = parseInt(req.params.id);
-      const comments = await storage.getPostComments(postId);
-      res.json(comments);
+      const postComments = await storage.getPostComments(postId);
+      res.json(postComments);
     } catch (error) {
       res.status(500).json({ error: "Failed to get comments" });
     }
@@ -237,21 +244,42 @@ export async function registerRoutes(
   app.post("/api/posts/:id/vote", async (req, res) => {
     try {
       const postId = parseInt(req.params.id);
-      const { userId, optionId } = req.body;
+      const { authorData, optionId } = req.body;
       
-      if (!userId || !optionId) {
-        return res.status(400).json({ error: "userId and optionId are required" });
+      if (!optionId || typeof optionId !== 'string') {
+        return res.status(400).json({ error: "optionId is required and must be a string" });
       }
       
-      const vote = await storage.votePoll({ userId, postId, optionId });
+      // Validate authorData
+      const validatedAuthor = authorDataSchema.parse(authorData);
+      
+      // Verify the post exists and is a poll
+      const post = await storage.getPost(postId);
+      if (!post) {
+        return res.status(404).json({ error: "Post not found" });
+      }
+      if (post.type !== 'poll') {
+        return res.status(400).json({ error: "This post is not a poll" });
+      }
+      
+      const vote = await storage.votePoll({ 
+        externalUserId: validatedAuthor.externalId,
+        authorData: validatedAuthor,
+        postId, 
+        optionId 
+      });
       const voteCountsByOption = await storage.getVoteCountsByOption(postId);
       
       res.json({ vote, voteCountsByOption });
     } catch (error: any) {
+      if (error.name === "ZodError") {
+        return res.status(400).json({ error: fromError(error).toString() });
+      }
       // Handle duplicate vote (unique constraint violation)
       if (error.code === '23505') {
         return res.status(409).json({ error: "Already voted" });
       }
+      console.error("Vote error:", error);
       res.status(500).json({ error: "Failed to vote" });
     }
   });
