@@ -241,8 +241,7 @@ export async function registerRoutes(
   app: Express
 ): Promise<Server> {
 
-  // Seed database on startup (only if empty)
-  await seedMedicalPosts();
+  // Seed removed - medical posts already added
 
   // ===== POST ENDPOINTS =====
   
