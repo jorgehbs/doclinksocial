@@ -7,8 +7,8 @@ export const authorDataSchema = z.object({
   externalId: z.string(), // ID do médico no MedHub
   name: z.string(),
   specialty: z.string(),
-  crm: z.string().optional(),
-  avatar: z.string().optional(),
+  crm: z.string().nullish(), // Aceita string, null ou undefined
+  avatar: z.string().nullish(), // Aceita string, null ou undefined
 });
 
 export type AuthorData = z.infer<typeof authorDataSchema>;
