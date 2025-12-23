@@ -26,6 +26,7 @@ export const posts = pgTable("posts", {
 });
 
 export const insertPostSchema = createInsertSchema(posts, {
+  externalUserId: z.string().optional(), // Será derivado de authorData.externalId
   authorData: authorDataSchema,
   contentPayload: z.any().optional(),
   tags: z.array(z.string()).optional(),

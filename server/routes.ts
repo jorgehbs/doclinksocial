@@ -22,14 +22,13 @@ export async function registerRoutes(
     try {
       const postData = insertPostSchema.parse(req.body);
       
-      // Ensure externalUserId matches authorData.externalId
-      if (postData.externalUserId !== postData.authorData.externalId) {
-        return res.status(400).json({ 
-          error: "externalUserId must match authorData.externalId" 
-        });
-      }
+      // Derive externalUserId from authorData.externalId
+      const finalPostData = {
+        ...postData,
+        externalUserId: postData.authorData.externalId,
+      };
       
-      const post = await storage.createPost(postData);
+      const post = await storage.createPost(finalPostData);
       res.json(post);
     } catch (error: any) {
       if (error.name === "ZodError") {
