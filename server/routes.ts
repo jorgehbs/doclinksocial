@@ -13,13 +13,6 @@ import { z } from "zod";
 
 // Função para popular o banco com posts médicos de exemplo
 async function seedMedicalPosts() {
-  // Verificar se já existe conteúdo
-  const existingPosts = await storage.getFeed(1, 0);
-  if (existingPosts.length > 0) {
-    console.log("📋 Database already has posts, skipping seed");
-    return;
-  }
-
   console.log("🌱 Seeding database with medical posts...");
 
   const drAna: AuthorData = {
