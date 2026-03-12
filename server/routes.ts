@@ -267,48 +267,34 @@ export async function registerRoutes(
     }
   });
 
-  // Get feed (paginated)
+  // Get feed (paginated) — optimized: 2 queries instead of N+1
   app.get("/api/feed", async (req, res) => {
     try {
       const limit = req.query.limit ? parseInt(req.query.limit as string) : 20;
       const offset = req.query.offset ? parseInt(req.query.offset as string) : 0;
-      const externalUserId = req.query.externalUserId as string | undefined;
-      
-      const feedPosts = await storage.getFeed(limit, offset);
-      
-      // Enrich posts with like/comment counts
-      const enrichedPosts = await Promise.all(
-        feedPosts.map(async (post) => {
-          const [likesCount, commentsCount, isLiked, postComments] = await Promise.all([
-            storage.getPostLikesCount(post.id),
-            storage.getPostCommentsCount(post.id),
-            externalUserId ? storage.isPostLikedByUser(externalUserId, post.id) : false,
-            storage.getPostComments(post.id),
-          ]);
-          
-          // For polls, get vote counts
-          let voteCountsByOption = {};
-          let userVote = undefined;
-          if (post.type === 'poll') {
-            voteCountsByOption = await storage.getVoteCountsByOption(post.id);
-            if (externalUserId) {
-              const vote = await storage.getUserVoteForPost(externalUserId, post.id);
-              userVote = vote?.optionId;
-            }
-          }
-          
-          return {
-            ...post,
-            likes: likesCount,
-            commentsCount,
-            isLiked,
-            comments: postComments,
-            voteCountsByOption: Object.keys(voteCountsByOption).length > 0 ? voteCountsByOption : undefined,
-            userVote,
-          };
-        })
-      );
-      
+      const externalUserId = (req.query.externalUserId as string) || null;
+
+      // 1 query: posts + likes count + comments count + isLiked + userVote
+      const feedPosts = await storage.getEnrichedFeed(externalUserId, limit, offset);
+
+      // 1 query (batch): vote counts por opção para todos os polls da página
+      const pollPostIds = feedPosts.filter((p: any) => p.type === 'poll').map((p: any) => p.id);
+      const allVoteCounts = pollPostIds.length > 0
+        ? await storage.getVoteCountsForPosts(pollPostIds)
+        : {};
+
+      const enrichedPosts = feedPosts.map((post: any) => ({
+        ...post,
+        likes: post.likesCount,
+        commentsCount: post.commentsCount,
+        isLiked: post.isLiked,
+        comments: [], // Lazy load — comentários carregados ao expandir
+        voteCountsByOption: allVoteCounts[post.id] && Object.keys(allVoteCounts[post.id]).length > 0
+          ? allVoteCounts[post.id]
+          : undefined,
+        userVote: post.userVote || undefined,
+      }));
+
       res.json(enrichedPosts);
     } catch (error) {
       console.error("Feed error:", error);

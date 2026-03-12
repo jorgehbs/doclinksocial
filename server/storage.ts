@@ -6,7 +6,7 @@ import {
   type PollVote, type InsertPollVote
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, sql, and } from "drizzle-orm";
+import { eq, desc, sql, and, inArray } from "drizzle-orm";
 
 export interface IStorage {
   // Posts
@@ -31,6 +31,10 @@ export interface IStorage {
   votePoll(vote: InsertPollVote): Promise<PollVote>;
   getUserVoteForPost(externalUserId: string, postId: number): Promise<PollVote | undefined>;
   getVoteCountsByOption(postId: number): Promise<Record<string, number>>;
+
+  // Optimized feed
+  getEnrichedFeed(externalUserId: string | null, limit?: number, offset?: number): Promise<any[]>;
+  getVoteCountsForPosts(postIds: number[]): Promise<Record<number, Record<string, number>>>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -155,6 +159,55 @@ export class DatabaseStorage implements IStorage {
     const counts: Record<string, number> = {};
     for (const result of results) {
       counts[result.optionId] = result.count;
+    }
+    return counts;
+  }
+  // Optimized feed: single query with subqueries for all metadata
+  async getEnrichedFeed(externalUserId: string | null, limit: number = 20, offset: number = 0): Promise<any[]> {
+    const result = await db.select({
+      id: posts.id,
+      externalUserId: posts.externalUserId,
+      authorData: posts.authorData,
+      type: posts.type,
+      content: posts.content,
+      contentPayload: posts.contentPayload,
+      tags: posts.tags,
+      createdAt: posts.createdAt,
+      likesCount: sql<number>`(SELECT count(*)::int FROM likes WHERE likes.post_id = ${posts.id})`,
+      commentsCount: sql<number>`(SELECT count(*)::int FROM comments WHERE comments.post_id = ${posts.id})`,
+      isLiked: externalUserId
+        ? sql<boolean>`EXISTS(SELECT 1 FROM likes WHERE likes.post_id = ${posts.id} AND likes.external_user_id = ${externalUserId})`
+        : sql<boolean>`false`,
+      userVote: externalUserId
+        ? sql<string | null>`(SELECT option_id FROM poll_votes WHERE poll_votes.post_id = ${posts.id} AND poll_votes.external_user_id = ${externalUserId})`
+        : sql<string | null>`null`,
+    })
+    .from(posts)
+    .orderBy(desc(posts.createdAt))
+    .limit(limit)
+    .offset(offset);
+
+    return result;
+  }
+
+  // Batch fetch vote counts for multiple poll posts in a single query
+  async getVoteCountsForPosts(postIds: number[]): Promise<Record<number, Record<string, number>>> {
+    if (postIds.length === 0) return {};
+
+    const results = await db
+      .select({
+        postId: pollVotes.postId,
+        optionId: pollVotes.optionId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(pollVotes)
+      .where(inArray(pollVotes.postId, postIds))
+      .groupBy(pollVotes.postId, pollVotes.optionId);
+
+    const counts: Record<number, Record<string, number>> = {};
+    for (const row of results) {
+      if (!counts[row.postId]) counts[row.postId] = {};
+      counts[row.postId][row.optionId] = row.count;
     }
     return counts;
   }

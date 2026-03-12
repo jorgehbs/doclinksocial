@@ -1,4 +1,4 @@
-import { pgTable, text, serial, integer, timestamp, jsonb, unique } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, timestamp, jsonb, unique, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -46,6 +46,7 @@ export const likes = pgTable("likes", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => ({
   uniqueUserPost: unique().on(table.externalUserId, table.postId),
+  postIdIdx: index("idx_likes_post_id").on(table.postId),
 }));
 
 export const insertLikeSchema = createInsertSchema(likes, {
@@ -65,7 +66,9 @@ export const comments = pgTable("comments", {
   postId: integer("post_id").notNull().references(() => posts.id, { onDelete: "cascade" }),
   content: text("content").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (table) => ({
+  postIdIdx: index("idx_comments_post_id").on(table.postId),
+}));
 
 export const insertCommentSchema = createInsertSchema(comments, {
   authorData: authorDataSchema,
@@ -86,6 +89,7 @@ export const pollVotes = pgTable("poll_votes", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => ({
   uniqueUserPostVote: unique().on(table.externalUserId, table.postId),
+  postIdIdx: index("idx_poll_votes_post_id").on(table.postId),
 }));
 
 export const insertPollVoteSchema = createInsertSchema(pollVotes, {
