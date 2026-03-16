@@ -162,32 +162,58 @@ export class DatabaseStorage implements IStorage {
     }
     return counts;
   }
-  // Optimized feed: single query with subqueries for all metadata
+  // Feed enriquecido: queries separadas para evitar bug de subquery correlacionada no Drizzle
   async getEnrichedFeed(externalUserId: string | null, limit: number = 20, offset: number = 0): Promise<any[]> {
-    const result = await db.select({
-      id: posts.id,
-      externalUserId: posts.externalUserId,
-      authorData: posts.authorData,
-      type: posts.type,
-      content: posts.content,
-      contentPayload: posts.contentPayload,
-      tags: posts.tags,
-      createdAt: posts.createdAt,
-      likesCount: sql<number>`(SELECT count(*)::int FROM likes WHERE likes.post_id = ${posts.id})`,
-      commentsCount: sql<number>`(SELECT count(*)::int FROM comments WHERE comments.post_id = ${posts.id})`,
-      isLiked: externalUserId
-        ? sql<boolean>`EXISTS(SELECT 1 FROM likes WHERE likes.post_id = ${posts.id} AND likes.external_user_id = ${externalUserId})`
-        : sql<boolean>`false`,
-      userVote: externalUserId
-        ? sql<string | null>`(SELECT option_id FROM poll_votes WHERE poll_votes.post_id = ${posts.id} AND poll_votes.external_user_id = ${externalUserId})`
-        : sql<string | null>`null`,
-    })
-    .from(posts)
-    .orderBy(desc(posts.createdAt))
-    .limit(limit)
-    .offset(offset);
+    // 1. Buscar posts
+    const feedPosts = await db.select().from(posts)
+      .orderBy(desc(posts.createdAt))
+      .limit(limit)
+      .offset(offset);
 
-    return result;
+    if (feedPosts.length === 0) return [];
+    const postIds = feedPosts.map(p => p.id);
+
+    // 2. Contar likes por post
+    const likeCounts = await db.select({
+      postId: likes.postId,
+      count: sql<number>`count(*)::int`,
+    }).from(likes).where(inArray(likes.postId, postIds)).groupBy(likes.postId);
+
+    // 3. Contar comentários por post
+    const commentCounts = await db.select({
+      postId: comments.postId,
+      count: sql<number>`count(*)::int`,
+    }).from(comments).where(inArray(comments.postId, postIds)).groupBy(comments.postId);
+
+    // 4. Verificar likes do usuário atual
+    let userLikedPostIds = new Set<number>();
+    if (externalUserId) {
+      const userLikes = await db.select({ postId: likes.postId })
+        .from(likes)
+        .where(and(inArray(likes.postId, postIds), eq(likes.externalUserId, externalUserId)));
+      userLikedPostIds = new Set(userLikes.map(l => l.postId));
+    }
+
+    // 5. Verificar votos em enquetes
+    const userVotesMap = new Map<number, string>();
+    if (externalUserId) {
+      const userVotes = await db.select({ postId: pollVotes.postId, optionId: pollVotes.optionId })
+        .from(pollVotes)
+        .where(and(inArray(pollVotes.postId, postIds), eq(pollVotes.externalUserId, externalUserId)));
+      for (const v of userVotes) userVotesMap.set(v.postId, v.optionId);
+    }
+
+    // 6. Merge
+    const likeMap = new Map(likeCounts.map(l => [l.postId, l.count]));
+    const commentMap = new Map(commentCounts.map(c => [c.postId, c.count]));
+
+    return feedPosts.map(post => ({
+      ...post,
+      likesCount: likeMap.get(post.id) ?? 0,
+      commentsCount: commentMap.get(post.id) ?? 0,
+      isLiked: userLikedPostIds.has(post.id),
+      userVote: userVotesMap.get(post.id) ?? null,
+    }));
   }
 
   // Batch fetch vote counts for multiple poll posts in a single query
