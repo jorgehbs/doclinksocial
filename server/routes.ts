@@ -268,7 +268,15 @@ export async function registerRoutes(
   });
 
   // Get feed (paginated) — optimized: 2 queries instead of N+1
-  app.get("/api/feed", async (req, res) => {
+  // Protegido: só aceita requests do Native server (proxy) com PATIENT_API_KEY
+  app.get("/api/feed", (req, res, next) => {
+    const authHeader = req.headers.authorization || req.headers['x-app-token'] as string || '';
+    const expectedKey = process.env.PATIENT_API_KEY || process.env.API_KEY || '';
+    if (expectedKey && authHeader !== expectedKey && authHeader !== `Bearer ${expectedKey}`) {
+      return res.status(403).json({ error: 'Acesso restrito ao app DocLink' });
+    }
+    next();
+  }, async (req, res) => {
     try {
       const limit = req.query.limit ? parseInt(req.query.limit as string) : 20;
       const offset = req.query.offset ? parseInt(req.query.offset as string) : 0;
